@@ -84,8 +84,34 @@ test('historical feeds use their own season and select actual player windows wit
   assert.deepEqual(result.games[0].pending,[]);
   assert.ok(requests.some(url=>url.includes('/2025.zip')));
   const query=new URL(requests.find(url=>url.includes('/team/summary'))).searchParams;
-  assert.match(query.get('cayenneExp'),/seasonId=20252026/);assert.match(query.get('cayenneExp'),/gameDate>="2023-10-26"/);
-  assert.equal(query.get('limit'),'1000');
+  assert.equal(query.get('cayenneExp'),'gameTypeId=2 and seasonId<=20252026 and seasonId>=20252026');
+  assert.equal(query.get('limit'),'100');
+  const player=new URL(requests.find(url=>url.includes('/skater/summary')));
+  assert.equal(player.searchParams.get('cayenneExp'),'gameDate<="2025-10-01 23:59:59" and gameDate>="2025-10-01" and gameTypeId=2');
+});
+
+test('history skips earlier games and requests non-overlapping two-week player windows',async t=>{
+  const f=fixture(t),queries=[];
+  const fetchImpl=async url=>{
+    if(url.includes('/team/summary')){
+      const data=[1,2,15,16].map(day=>({gameId:2026020000+day,gameDate:'2026-10-'+String(day).padStart(2,'0'),homeRoad:'H'}));
+      return Response.json({data,total:data.length});
+    }
+    if(url.endsWith('.zip'))return f.fetchImpl(url);
+    if(url.includes('/skater/summary'))queries.push(new URL(url).searchParams.get('cayenneExp'));
+    return Response.json({data:[],total:0});
+  };
+  await fetchFantasySnapshot({fetchImpl,since:Date.parse('2026-10-02'),playerWindows:new Map()});
+  assert.deepEqual(queries,[
+    'gameDate<="2026-10-15 23:59:59" and gameDate>="2026-10-02" and gameTypeId=2',
+    'gameDate<="2026-10-16 23:59:59" and gameDate>="2026-10-16" and gameTypeId=2'
+  ]);
+});
+
+test('a capped player total cannot be mistaken for a complete report',async t=>{
+  const f=fixture(t);
+  await assert.rejects(fetchFantasySnapshot({...f,fetchImpl:url=>url.includes('/skater/summary')
+    ?Response.json({data:[],total:10000}):f.fetchImpl(url)}),/skater\/summary \(invalid row count\)/);
 });
 
 test('NHL reports follow capped pages for team and player appearances before scoring',async t=>{
@@ -102,7 +128,7 @@ test('NHL reports follow capped pages for team and player appearances before sco
   assert.equal(snapshot.games.length,1);
   assert.equal(playerGameLogs(snapshot,2)[0].stats.assists,1);
   for(const report of ['team/summary','skater/summary','skater/realtime','skater/faceoffwins'])assert.deepEqual(requests.filter(request=>request.path.endsWith(report)).map(request=>request.start),[0,1]);
-  assert.ok(requests.every(request=>request.limit==='1000'));
+  assert.ok(requests.every(request=>request.limit==='100'));
   assert.deepEqual(requests[0].sort,[{property:'gameId',direction:'ASC'},{property:'teamId',direction:'ASC'}]);
 });
 

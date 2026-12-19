@@ -349,11 +349,14 @@ export async function fetchFantasySnapshot({fetchImpl=fetch,now=Date.now(),cache
     for await(const chunk of response.body){length+=chunk.length;if(length>max){await response.body.cancel().catch(()=>{});throw new Error('Oversized fantasy statistics feed.');}chunks.push(chunk);}
     return Buffer.concat(chunks);
   }
-  async function report(kind,name,extra=''){
-    const pageSize=1000,maxRows=1312*(kind==='team'?2:80),rows=[],seen=new Set();
+  // NHL requires ordered predicates and separate season and date queries.
+  async function report(kind,name,range){
+    const pageSize=100,maxRows=kind==='team'?2624:9999,rows=[],seen=new Set();
     const q=new URLSearchParams({isAggregate:'false',isGame:'true',start:'0',limit:String(pageSize),
       sort:JSON.stringify([{property:'gameId',direction:'ASC'},{property:kind==='team'?'teamId':'playerId',direction:'ASC'}]),
-      cayenneExp:`seasonId=${seasonId} and gameTypeId=2${since===null?'':` and gameDate>="${new Date(since).toISOString().slice(0,10)}"`}${extra?' and '+extra:''}`});
+      cayenneExp:range
+        ?`gameDate<="${range.to} 23:59:59" and gameDate>="${range.from}" and gameTypeId=2`
+        :`gameTypeId=2 and seasonId<=${seasonId} and seasonId>=${seasonId}`});
     let total=null;
     const invalid=reason=>new Error(`Incomplete fantasy statistics report: ${kind}/${name} (${reason}).`);
     do{
@@ -365,6 +368,7 @@ export async function fetchFantasySnapshot({fetchImpl=fetch,now=Date.now(),cache
       if(obj.data.length>pageSize||rows.length+obj.data.length>total||(!obj.data.length&&rows.length<total))throw invalid(`received ${rows.length+obj.data.length} of ${total} rows`);
       for(const row of obj.data){
         if(!row||!Number.isSafeInteger(row.gameId)||!String(row.gameId).startsWith(`${year}02`)||typeof row.gameDate!=='string'||!Number.isFinite(Date.parse(row.gameDate)))throw invalid('invalid game or season');
+        if(range&&(row.gameDate.slice(0,10)<range.from||row.gameDate.slice(0,10)>range.to))throw invalid('game outside requested dates');
         const identity=kind==='team'?row.homeRoad:row.playerId;
         if(kind==='team'?!['H','R'].includes(identity):!Number.isSafeInteger(identity)||identity<=0)throw invalid('invalid appearance identity');
         const key=`${row.gameId}:${identity}`;
@@ -375,15 +379,19 @@ export async function fetchFantasySnapshot({fetchImpl=fetch,now=Date.now(),cache
     }while(rows.length<total);
     return rows;
   }
-  const teamRows=await report('team','summary');
+  const cutoff=since===null?'':new Date(since).toISOString().slice(0,10);
+  const teamRows=(await report('team','summary')).filter(row=>row.gameDate.slice(0,10)>=cutoff);
   if(!teamRows.length&&!playerWindows)throw new Error('Fantasy statistics are not available yet.');
   let ids=[...new Set(teamRows.map(r=>r.gameId))].sort();
-  const dates=[...new Set(teamRows.map(r=>r.gameDate.slice(0,7)))];
+  // Stay below the provider's 10,000-row cap even during busy months.
+  const ranges=[];
+  for(const date of [...new Set(teamRows.map(r=>r.gameDate.slice(0,10)))].sort()){
+    const last=ranges.at(-1);
+    if(!last||Date.parse(date)-Date.parse(last.from)>=14*86400000)ranges.push({from:date,to:date});
+    else last.to=date;
+  }
   const specs=[['skater','summary'],['skater','realtime'],['skater','faceoffwins'],['goalie','summary']];
-  const reports=await mapLimit(specs,4,async([kind,name])=>(await mapLimit(dates,2,async month=>{
-    const next=new Date(`${month}-01T00:00:00Z`);next.setUTCMonth(next.getUTCMonth()+1);
-    return report(kind,name,`gameDate>="${month}-01" and gameDate<"${next.toISOString().slice(0,10)}"`);
-  })).flat());
+  const reports=await mapLimit(specs,4,async([kind,name])=>(await mapLimit(ranges,2,range=>report(kind,name,range))).flat());
   const [skaters,realtime,faceoffs,goalies]=reports;
   const selected=new Map();
   if(playerWindows){
