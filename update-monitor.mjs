@@ -230,6 +230,10 @@ export function createUpdateMonitor({ directory = null, now = Date.now, fetchImp
   }
   return {
     begin(job) { const saved = jobState(job); saved.lastAttemptAt = stamp(); emit('update.started', { job }); persist(); },
+    retryScheduled(job,attempt,due) {
+      emit('update.retry_scheduled',{job,attempt,retryAt:new Date(due).toISOString()});
+      persist();
+    },
     fail, success, check, flush:deliver,
     status() { return { telegram:settings(), jobs:structuredClone(state.jobs), recent:structuredClone(state.recent) }; },
     saveSettings(body) {

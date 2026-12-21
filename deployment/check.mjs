@@ -32,7 +32,7 @@ try {
   check(false, 'Helsinki timezone data is available.');
 }
 
-const required = ['server.mjs', 'accounts.mjs', 'admin.mjs', 'hosting.mjs', 'schedule.mjs', 'update-monitor.mjs', 'dist/admin.html', 'dist/admin.css', 'dist/admin.js',
+const required = ['server.mjs', 'accounts.mjs', 'admin.mjs', 'hosting.mjs', 'schedule.mjs', 'update-monitor.mjs', 'feed-retries.mjs', 'dist/admin.html', 'dist/admin.css', 'dist/admin.js',
   'standings.mjs', 'fantasy-scoring.mjs', 'fantasy-rates.mjs', 'fantasy-valuation.mjs', 'revalue-fantasy.mjs', 'fantasy-players.json', 'roster-updates.mjs', 'fantasy-roster.json', 'player-values.mjs', 'market-prices.mjs', 'fantasy-price-history.mjs', 'contract-updates.mjs', 'player-contracts.json', 'dist/player-value.html', 'dist/player-value.css', 'dist/player-value.js', 'dist/value-rules.js', 'dist/fantasy.html', 'dist/fantasy.css', 'dist/fantasy.js', 'dist/fantasy-rules.js',
   'dist/index.html', 'dist/styles.css', 'dist/app.js', 'dist/game.js', 'dist/fantasy-rink.js', 'dist/icon.svg'];
 const absent = required.filter(name => !existsSync(join(appDirectory, name)));

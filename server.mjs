@@ -1,3 +1,4 @@
+import { createFeedRetries } from './feed-retries.mjs';
 import http from 'node:http';
 import { readFileSync, writeFileSync, renameSync, unlinkSync, existsSync, mkdirSync, chmodSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -224,6 +225,18 @@ export function createApp(options = {}) {
   let refreshError = null;
   let refreshing = null;
   let closed = false;
+  const retries = createFeedRetries({
+    now, setTimer:options.retrySetTimer, clearTimer:options.retryClearTimer,
+    onSchedule:updateMonitor.retryScheduled,
+  });
+  function feedFailed(job,error,lastSuccessAt,run) {
+    updateMonitor.fail(job,error,{lastSuccessAt});
+    retries.failed(job,run);
+  }
+  function feedSucceeded(job,fetchedAt) {
+    retries.clear(job);
+    updateMonitor.success(job,fetchedAt);
+  }
   const rateLimit = createRateLimiter({ now });
   const contractCachePath=options.contractCachePath??(dbPath===':memory:'?null:join(dirname(dbPath),'contract-values.json'));
   const bundledContracts=options.contracts??PLAYER_CONTRACTS;
@@ -234,7 +247,7 @@ export function createApp(options = {}) {
   const canRefreshContracts=Boolean(options.contractProvider)||(options.allowContractFetch??(options.standingsProvider||options.fantasyProvider?false:options.allowStandingsFetch??process.env.PLAYOFF_PICK_FETCH_CONTRACTS!=='0'));
   const contractUpdater=createContractUpdater({catalog:fantasyCatalog,initial:contractState.snapshot,state:contractState,now,
     run:options.contractProvider??(previous=>fetchContractSnapshot({catalog:fantasyCatalog,previous,now:now()})),
-    report:(event,error)=>event==='failed'?updateMonitor.fail('contracts',error,{lastSuccessAt:contractUpdater.getSnapshot().asOf}):updateMonitor.success('contracts',contractUpdater.getSnapshot().asOf),
+    report:(event,error)=>event==='failed'?feedFailed('contracts',error,contractUpdater.getSnapshot().asOf,contractUpdater.retry):feedSucceeded('contracts',contractUpdater.getSnapshot().asOf),
     save:state=>{if(contractCachePath)saveSnapshot(contractCachePath,state);}});
 
   if(fantasyCachePath&&existsSync(fantasyCachePath)){
@@ -258,8 +271,8 @@ export function createApp(options = {}) {
     updateMonitor.begin('history');
     priceHistoryRefreshing=(async()=>{
       try{const next=validatePriceHistory(await priceHistoryProvider(),fantasyCatalog.season);if(Date.parse(next.fetchedAt)>now())throw Error();if(closed)return;
-        if(priceHistoryCachePath&&next!==priceHistory)saveSnapshot(priceHistoryCachePath,next);priceHistory=next;priceHistoryError=null;updateMonitor.success('history',next.fetchedAt);refreshMarket();}
-      catch(error){priceHistoryError='Historical appearances could not be refreshed. Prices wait for verified rolling game windows.';updateMonitor.fail('history',error,{lastSuccessAt:priceHistory?.fetchedAt??null});}
+        if(priceHistoryCachePath&&next!==priceHistory)saveSnapshot(priceHistoryCachePath,next);priceHistory=next;priceHistoryError=null;feedSucceeded('history',next.fetchedAt);refreshMarket();}
+      catch(error){priceHistoryError='Historical appearances could not be refreshed. Prices wait for verified rolling game windows.';feedFailed('history',error,priceHistory?.fetchedAt??null,refreshPriceHistory);}
     })();
     try{return await priceHistoryRefreshing;}finally{priceHistoryRefreshing=null;}
   }
@@ -286,14 +299,14 @@ export function createApp(options = {}) {
         if(rosterCachePath)saveSnapshot(rosterCachePath,next);
         if(marketCachePath&&prices!==market)saveSnapshot(marketCachePath,prices);
         rosterSnapshot=next;fantasyCatalog=catalog;market=prices;rosterError=null;
-        updateMonitor.success('roster',next.fetchedAt);
-      }catch(error){rosterError='The NHL player roster could not be refreshed. The last verified player list remains in use.';updateMonitor.fail('roster',error,{lastSuccessAt:rosterSnapshot?.fetchedAt??null});}
+        feedSucceeded('roster',next.fetchedAt);
+      }catch(error){rosterError='The NHL player roster could not be refreshed. The last verified player list remains in use.';feedFailed('roster',error,rosterSnapshot?.fetchedAt??null,refreshRoster);}
       return rosterMetadata();
     })();
     try{return await rosterRefreshing;}finally{rosterRefreshing=null;}
   }
   function marketMetadata(){return {version:market.version,asOf:market.asOf,overdue:Date.parse(market.asOf)<previousPriceUpdate(now()),nextUpdate:new Date(nextPriceUpdate(now())).toISOString(),timeZone:'Europe/Helsinki',day:'Monday',time:'12:00',...PRICE_WEIGHTS,maxHistoryYears:3,historyAvailable:Boolean(priceHistory),historyError:priceHistoryError,weeklyLimit:.05,minimumPrice:MINIMUM_PLAYER_PRICE,minimumGames:5,skaterProjectionGames:82,goalieProjectionGames:55};}
-  function refreshMarket(){if(previewData)return;try{const next=updateWeeklyPrices(fantasyCatalog,market,fantasySnapshot,now(),priceHistory);if(next!==market){if(marketCachePath)saveSnapshot(marketCachePath,next);market=next;updateMonitor.success('market',next.asOf);}}catch(error){updateMonitor.fail('market',error,{lastSuccessAt:market.asOf});}}
+  function refreshMarket(){if(previewData)return;try{const next=updateWeeklyPrices(fantasyCatalog,market,fantasySnapshot,now(),priceHistory);if(next!==market){if(marketCachePath)saveSnapshot(marketCachePath,next);market=next;feedSucceeded('market',next.asOf);}}catch(error){feedFailed('market',error,market.asOf,refreshMarket);}}
   function fantasyBody(session){
     const entry=session?store.getFantasy(session.user.id):null;
     return {user:session?.user??null,csrfToken:session?.csrfToken??null,entry,
@@ -311,7 +324,13 @@ export function createApp(options = {}) {
       catch(error){fantasyError=fantasySnapshot?'Fantasy scores use the last verified update because the latest refresh failed.':'Fantasy statistics could not be verified. Scores will appear after a successful update.';updateMonitor.fail('fantasy',error,{lastSuccessAt:fantasySnapshot?.fetchedAt??null});}
       return fantasyMetadata();
     })();
-    try{return await fantasyRefreshing;}finally{fantasyRefreshing=null;}
+    try{return await fantasyRefreshing;}finally{
+      fantasyRefreshing=null;
+      // The goalie model is fetched inside the scores job. Keep a single retry
+      // budget even when only the model fails or the failing source changes.
+      if(fantasyError||fantasySnapshot?.modelError) retries.failed('fantasy',refreshFantasy);
+      else retries.clear('fantasy');
+    }
   }
 
   if (cachePath && existsSync(cachePath)) {
@@ -366,12 +385,12 @@ export function createApp(options = {}) {
         if (cachePath) saveSnapshot(cachePath, next);
         snapshot = next;
         refreshError = null;
-        updateMonitor.success('standings',next.fetchedAt);
+        feedSucceeded('standings',next.fetchedAt);
       } catch (error) {
         refreshError = snapshot
           ? 'Live NHL standings could not be refreshed. Scores use the last verified update.'
           : 'Live NHL standings could not be verified. Scores will appear after a verified 2026–27 update.';
-        updateMonitor.fail('standings',error,{lastSuccessAt:snapshot?.fetchedAt??null});
+        feedFailed('standings',error,snapshot?.fetchedAt??null,refreshStandings);
       }
       return scoringMetadata();
     })();
@@ -535,7 +554,7 @@ export function createApp(options = {}) {
       updateScheduler.start();
       // Restore missed noon updates after downtime, while reusing a current cache.
       if (!snapshot || Date.parse(snapshot.fetchedAt) < previousDailyUpdate(now())) void refreshStandings();
-      if(!fantasySnapshot||Date.parse(fantasySnapshot.fetchedAt)<previousDailyUpdate(now()))void refreshFantasy();
+      if(!fantasySnapshot||fantasySnapshot.modelError||Date.parse(fantasySnapshot.fetchedAt)<previousDailyUpdate(now()))void refreshFantasy();
       else void refreshPriceHistory();
       if(!rosterSnapshot||Date.parse(rosterSnapshot.fetchedAt)<previousDailyUpdate(now()))void refreshRoster();
     }
@@ -577,6 +596,7 @@ export function createApp(options = {}) {
   async function close() {
     if (closed) return;
     closed = true;
+    retries.stop();
     updateScheduler.stop();
     await contractUpdater.stop();
     await admin.close();

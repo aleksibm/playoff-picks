@@ -1,3 +1,4 @@
+import { retryRequest } from './feed-retries.mjs';
 import { createDailyScheduler, previousDailyUpdate, UPDATE_TIME_ZONE } from './schedule.mjs';
 import { buildPlayerValues } from './player-values.mjs';
 
@@ -18,11 +19,11 @@ export function createContractUpdater({catalog,initial,state={},run,save=()=>{},
   buildPlayerValues(catalog,initial);
   let snapshot=initial,attempted=state.attempted??null,error=state.error??null,running=null,active=false;
   function metadata(){return {dates:['25 September','25 October'],time:'12:00',timeZone:UPDATE_TIME_ZONE,nextDate:contractUpdateWindow(now()).next,lastAttempt:attempted,error};}
-  async function refreshIfDue(){
+  async function refreshIfDue(retryPeriod=null){
     if(!active)return;
     if(running)return running;
     const due=contractUpdateWindow(now()).previous;
-    if(!due||snapshot.asOf>=due||attempted===due)return;
+    if(!due||snapshot.asOf>=due||(attempted===due&&retryPeriod!==due))return;
     running=(async()=>{
       attempted=due;error=null;
       // Persist the attempted period, even on failure, so restarts never turn
@@ -37,7 +38,7 @@ export function createContractUpdater({catalog,initial,state={},run,save=()=>{},
     try{await running;}finally{running=null;}
   }
   const scheduler=createDailyScheduler({run:refreshIfDue,now,...(setTimer?{setTimer}:{}),...(clearTimer?{clearTimer}:{})});
-  return {getSnapshot:()=>snapshot,metadata,refreshIfDue,start(){active=true;scheduler.start();void refreshIfDue();},async stop(){active=false;scheduler.stop();if(running)await running;}};
+  return {getSnapshot:()=>snapshot,metadata,refreshIfDue,retry:()=>refreshIfDue(attempted),start(){active=true;scheduler.start();void refreshIfDue();},async stop(){active=false;scheduler.stop();if(running)await running;}};
 }
 
 const decode=s=>(s??'').replace(/&quot;/g,'"').replace(/&#0*39;|&apos;/g,"'").replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>');
@@ -79,8 +80,8 @@ export async function fetchContractSnapshot({catalog,previous,now=Date.now(),fet
   const pages=[];
   for(const [team,url] of urls){
     if(!/^https:\/\/puckpedia\.com\/team\/[a-z-]+$/.test(url))throw Error('Invalid contract source');
-    const response=await fetchImpl(url,{signal:AbortSignal.timeout(15000),redirect:'error',headers:{Accept:'text/html'}});
-    pages.push({team,url,rows:parseContractPage(await pageText(response),catalog.season)});
+    const html=await retryRequest(fetchImpl,async get=>pageText(await get(url,{signal:AbortSignal.timeout(15000),redirect:'error',headers:{Accept:'text/html'}})));
+    pages.push({team,url,rows:parseContractPage(html,catalog.season)});
   }
   const retained=new Map();
   for(const page of pages)for(const row of page.rows.filter(r=>r.section==='retained')){const prev=retained.get(row.url)??{amount:0,sources:[]};prev.amount+=row.cap;prev.sources.push(page.url);retained.set(row.url,prev);}

@@ -1,3 +1,4 @@
+import { retryRequest } from './feed-retries.mjs';
 import { TEAMS } from './dist/game.js';
 
 export const TARGET_SEASON = 20262027;
@@ -141,6 +142,10 @@ export function rankEntries(entries, snapshot) {
 /** Fetch only official NHL data, with a bounded wait and strict season checks. */
 export async function fetchStandings(fetchImpl = fetch) {
   if (typeof fetchImpl !== 'function') throw new TypeError('A fetch implementation is required.');
+  return retryRequest(fetchImpl, readStandings);
+}
+
+async function readStandings(fetchImpl) {
   const options = {
     headers: { Accept: 'application/json' },
     redirect: 'manual',

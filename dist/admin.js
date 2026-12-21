@@ -170,8 +170,9 @@ function renderUpdates() {
   el('updates-empty').hidden = events.length > 0;
   el('update-events').replaceChildren(...events.map(entry => {
     const item = node('li');
-    const names = { 'update.failed':'Update failed', 'update.succeeded':'Update verified', 'update.recovered':'Feed recovered', 'telegram.delivered':'Telegram delivered', 'telegram.failed':'Telegram delivery failed', 'telegram.test_delivered':'Test message delivered', 'telegram.test_failed':'Test message failed', 'telegram.configured':'Telegram settings saved' };
+    const names = { 'update.retry_scheduled':'Retry scheduled', 'update.failed':'Update failed', 'update.succeeded':'Update verified', 'update.recovered':'Feed recovered', 'telegram.delivered':'Telegram delivered', 'telegram.failed':'Telegram delivery failed', 'telegram.test_delivered':'Test message delivered', 'telegram.test_failed':'Test message failed', 'telegram.configured':'Telegram settings saved' };
     item.append(node('time', '', `${dateTime(entry.time, 'Europe/Helsinki')} · Helsinki`), node('strong', '', `${names[entry.event] || entry.event}${entry.job ? ` · ${updateNames[entry.job] || entry.job}` : ''}`));
+    if (entry.event === 'update.retry_scheduled') item.append(node('p', '', `Retry ${entry.attempt} of 3 at ${dateTime(entry.retryAt, 'Europe/Helsinki')} · Helsinki`));
     if (entry.reason) item.append(node('p', '', entry.reason));
     return item;
   }));

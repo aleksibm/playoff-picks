@@ -32,6 +32,21 @@ function fixture(){
   return {rosters,index,calls,fetchImpl,catalog};
 }
 
+test('one Toronto timeout retries only that request with a fresh signal',async()=>{
+  const data=fixture(),signals=[];
+  const snapshot=await fetchRosterSnapshot({...data,now,fetchImpl:async(url,options)=>{
+    if(url.endsWith('/TOR/20262027')){
+      signals.push(options.signal);
+      if(signals.length===1)throw new DOMException('timeout','TimeoutError');
+    }
+    return data.fetchImpl(url,options);
+  }});
+  assert.equal(snapshot.season,season);
+  assert.equal(signals.length,2);
+  assert.notEqual(signals[0],signals[1]);
+  assert.equal(data.calls.length,65);
+});
+
 test('complete current rosters add rookies, retain affiliated injured veterans, and exclude unrostered prospects',async()=>{
   const {fetchImpl,catalog,calls}=fixture(),snapshot=await fetchRosterSnapshot({fetchImpl,catalog,now});
   assert.equal(snapshot.players.filter(player=>player.selectable).length,481);

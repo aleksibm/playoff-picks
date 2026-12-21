@@ -1,3 +1,4 @@
+import { retryRequest } from './feed-retries.mjs';
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
@@ -336,12 +337,16 @@ export async function fetchFantasySnapshot({fetchImpl=fetch,now=Date.now(),cache
   const seasonId=seasonNumber(season),year=Math.floor(seasonId/10000);
   if(since!==null&&!Number.isFinite(since))throw new Error('Invalid fantasy history cutoff.');
   async function bytes(url,max=30*1024*1024){
-    let response;
-    for(let attempt=0;attempt<3;attempt++){
-      try{response=await fetchImpl(url,{signal:AbortSignal.timeout(30_000),headers:{'User-Agent':'PlayoffPickFantasy/1.0'}});if(response.ok)break;if(response.status<500&&response.status!==429)break;}
-      catch(error){if(attempt===2)throw new Error(`Fantasy feed request failed: ${new URL(url).hostname}${new URL(url).pathname}`,{cause:error});}
-      if(attempt<2)await new Promise(resolve=>setTimeout(resolve,(attempt+1)*700));
+    try { return await retryRequest(fetchImpl,async get=>{
+      const response=await get(url,{signal:AbortSignal.timeout(30_000),headers:{'User-Agent':'PlayoffPickFantasy/1.0'}});
+      return readBytes(response,url,max);
+    }); } catch(error) {
+      if(error instanceof TypeError || ['TimeoutError','AbortError'].includes(error.name) || error.code)
+        throw new Error('Fantasy feed request failed: '+new URL(url).hostname+new URL(url).pathname,{cause:error});
+      throw error;
     }
+  }
+  async function readBytes(response,url,max){
     if(!response)throw new Error('Fantasy statistics provider is unavailable.');
     if(!response.ok)throw new Error(`Fantasy statistics provider is unavailable (HTTP ${response.status}): ${new URL(url).hostname}${new URL(url).pathname}`);
     if(Number(response.headers.get('content-length'))>max)throw new Error('Oversized fantasy statistics feed.');

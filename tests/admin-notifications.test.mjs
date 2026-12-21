@@ -62,6 +62,38 @@ test('notification writes require local Origin, CSRF, bounded JSON, and an allow
   assert.equal((await send('test',{})).status,409);
 });
 
+test('a scheduled retry can recover a model failure without duplicate Telegram alerts', async t => {
+  let time=Date.parse('2026-12-21T11:00:00Z'),problem=null;
+  const pending=new Set();
+  const {app,admin,send,messages}=await setup(t,{
+    now:()=>time,
+    retrySetTimer(fn,delay){const timer={fn,delay};pending.add(timer);return timer;},
+    retryClearTimer:timer=>pending.delete(timer),
+    fantasyProvider:async()=>({season:'20262027',fetchedAt:new Date(time).toISOString(),games:[],modelError:problem}),
+  });
+  await app.refreshFantasy();
+  await send('settings',{enabled:true,botToken:TOKEN,chatId:'123456789'});
+  problem='MoneyPuck unavailable';
+  await app.refreshFantasy();
+  for(const minutes of [5,10,15]){
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(pending.size,1);
+    const [timer]=pending;
+    pending.delete(timer);
+    assert.equal(timer.delay,minutes*60000);
+    time+=timer.delay;
+    if(minutes===15)problem=null;
+    await timer.fn();
+  }
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(pending.size,0);
+  assert.equal(messages.filter(m=>m.text.includes('update failed')).length,1);
+  assert.equal(messages.filter(m=>m.text.includes('update recovered')).length,1);
+  const {server}=await (await fetch(admin+'/api/admin/overview')).json();
+  assert.equal(server.updates.jobs.model.incident,null);
+  assert.equal(server.updates.recent.filter(e=>e.event==='update.retry_scheduled').length,3);
+});
+
 test('a real refresh failure records its root cause privately while public errors remain generic', async t => {
   let broken = false;
   const now = Date.parse('2026-11-17T11:00:00Z');

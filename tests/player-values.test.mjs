@@ -62,6 +62,20 @@ test('salaries refresh once in the scheduled period, persist and catch up after 
   const restarted=createContractUpdater({...opts,initial:saved.snapshot,state:saved});restarted.start();await restarted.refreshIfDue();assert.equal(calls,1);await restarted.stop();
   const missed=createContractUpdater({...opts,run:async()=>{calls++;return {...initial,asOf:'2026-11-10'};}});missed.start();await missed.refreshIfDue();assert.equal(calls,2);await missed.stop();
 });
+test('an explicit salary retry can recover the failed period without repeating a success',async()=>{
+  let calls=0;
+  const updater=createContractUpdater({catalog,initial,now:()=>Date.parse('2026-10-25T10:00:00Z'),
+    run:async()=>{if(++calls===1)throw Error('offline');return {...initial,asOf:'2026-10-25'};}});
+  updater.start();
+  try{
+    await updater.refreshIfDue();
+    assert.equal(updater.getSnapshot(),initial);
+    await updater.retry();
+    await updater.retry();
+    assert.equal(updater.getSnapshot().asOf,'2026-10-25');
+    assert.equal(calls,2);
+  }finally{await updater.stop();}
+});
 test('a blocked salary source retains the verified snapshot and does not retry on every day or restart',async()=>{
   let time=Date.parse('2026-10-25T10:00:00Z'),calls=0,saved;
   const opts={catalog,initial,now:()=>time,setTimer:()=>1,clearTimer:()=>{},save:s=>{saved=structuredClone(s);},run:async()=>{calls++;throw Error('Source blocked');}};

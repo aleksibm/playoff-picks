@@ -1,3 +1,4 @@
+import { retryRequest } from './feed-retries.mjs';
 import { TEAMS } from './dist/game.js';
 import { FANTASY_SEASON } from './dist/fantasy-rules.js';
 
@@ -33,12 +34,13 @@ async function jsonBody(response,maxBytes){
 const requestOptions=redirect=>({signal:AbortSignal.timeout(20000),redirect,headers:{Accept:'application/json','User-Agent':'PlayoffPickFantasy/1.0'}});
 async function currentRoster(team,fetchImpl){
   const current=`https://api-web.nhle.com/v1/roster/${team}/current`,expected=`https://api-web.nhle.com/v1/roster/${team}/${FANTASY_SEASON}`;
-  const response=await fetchImpl(current,requestOptions('manual'));
+  const response=await retryRequest(fetchImpl,get=>get(current,requestOptions('manual')));
+  await response.body?.cancel();
   // The current route redirects to the season route. Never follow a different
   // host or season: the fantasy competition has one explicitly configured year.
   if(![301,302,303,307,308].includes(response.status))throw Error(`NHL current roster source unavailable (HTTP ${response.status}); expected the current-season redirect.`);
   if(new URL(response.headers.get('location')??'',current).href!==expected)throw Error('NHL current roster does not match the fantasy season.');
-  const data=await jsonBody(await fetchImpl(expected,requestOptions('error')),128*1024);
+  const data=await retryRequest(fetchImpl,async get=>jsonBody(await get(expected,requestOptions('error')),128*1024));
   if(!record(data)||!['forwards','defensemen','goalies'].every(role=>Array.isArray(data[role])))throw Error('Invalid NHL team roster.');
   if(data.forwards.length<8||data.defensemen.length<3||data.goalies.length<1)throw Error('Incomplete NHL team roster.');
   const players=[...data.forwards,...data.defensemen,...data.goalies];
@@ -56,7 +58,7 @@ async function mapLimit(items,limit,run){
   return result;
 }
 async function activeIndex(fetchImpl){
-  const rows=await jsonBody(await fetchImpl(indexUrl,requestOptions('error')),4*1024*1024);
+  const rows=await retryRequest(fetchImpl,async get=>jsonBody(await get(indexUrl,requestOptions('error')),4*1024*1024));
   if(!Array.isArray(rows)||rows.length<800||rows.length>=10000)throw Error('Incomplete NHL active-player index.');
   const players=new Map(),seen=new Set(),teams=new Set();
   for(const row of rows){
